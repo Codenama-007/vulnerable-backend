@@ -4,6 +4,11 @@ WARNING: Intentionally insecure software. Use only for authorized security
 testing. All data is synthetic and no database is used.
 """
 
+import asyncio
+import os
+import urllib.request
+from contextlib import asynccontextmanager, suppress
+
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 
@@ -21,10 +26,46 @@ from vulnerabilities import (
 
 setup_demo_files()
 
+# Internal keep-alive ping. Override PING_URL on hosts with a public URL.
+PING_INTERVAL_SECONDS = 300
+PING_URL = os.environ.get(
+    "PING_URL",
+    f"http://127.0.0.1:{os.environ.get('PORT', '8000')}/health",
+)
+
+
+def ping_once() -> int:
+    """Send one HTTP GET to the health endpoint and return the status code."""
+    with urllib.request.urlopen(PING_URL, timeout=10) as response:
+        response.read()
+        return response.status
+
+
+async def ping_health_periodically() -> None:
+    """Ping the server every 5 minutes while the app is running."""
+    while True:
+        await asyncio.sleep(PING_INTERVAL_SECONDS)
+        try:
+            status = await asyncio.to_thread(ping_once)
+            print(f"[ping] {PING_URL} -> {status}")
+        except Exception as exc:
+            print(f"[ping] {PING_URL} failed: {exc}")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    ping_task = asyncio.create_task(ping_health_periodically())
+    yield
+    ping_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await ping_task
+
+
 app = FastAPI(
     title="Vulnerable Backend Demo",
     description="Intentionally vulnerable FastAPI app for SecureOps testing.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 
